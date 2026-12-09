@@ -175,7 +175,8 @@ model Ingreso {
   proveedor             Proveedor              @relation(fields: [proveedorId], references: [id])
   proveedorId           Int
   fechaCompra           DateTime               @db.Date
-  fechaRecepcion        DateTime               @db.Date
+  fechaEsperada         DateTime               @db.Date
+  fechaRecepcion        DateTime?              @db.Date
   estado                String                 @default("borrador")
   observaciones         String?
   comprobanteReferencia String?
@@ -213,6 +214,8 @@ model LineaIngreso {
   variante      TalleProducto @relation(fields: [varianteId], references: [id])
   varianteId    Int
   cantidad      Int
+  cantidadEsperada Int
+  cantidadFallada Int          @default(0)
   costoUnitario Decimal       @db.Decimal(14, 2)
   activo        Boolean       @default(true)
 
