@@ -70,12 +70,17 @@ router.post("/productos", ...requerirAdmin, asyncHandler(async (req, res) => {
   if (error) return res.status(400).json({ message: error });
   const { nombre, precio, categoriaId, descripcion, activo, web, local, coleccionId } = req.body;
   const producto = await prisma.$transaction(async (tx) => {
+    if (coleccionId != null) {
+      const [coleccion] = await tx.$queryRaw`SELECT "activo" FROM "Coleccion" WHERE "id" = ${coleccionId} FOR SHARE`;
+      if (!coleccion?.activo) return null;
+    }
     const creado = await tx.producto.create({ data: {
       nombre, precio, categoriaId, descripcion, activo, web, local, coleccionId,
     } });
     await registrarPrecioInicial(tx, creado);
     return creado;
   });
+  if (!producto) return res.status(409).json({ message: "No se puede asignar un drop retirado o inexistente" });
   res.json(producto);
 }));
 
@@ -89,6 +94,10 @@ router.put("/productos/:id", ...requerirAdmin, asyncHandler(async (req, res) => 
     await tx.$queryRaw`SELECT "id" FROM "Producto" WHERE "id" = ${id} FOR UPDATE`;
     const actual = await tx.producto.findUnique({ where: { id } });
     if (!actual) return { status: 404, message: "Producto no encontrado" };
+    if (coleccionId != null && coleccionId !== actual.coleccionId) {
+      const [coleccion] = await tx.$queryRaw`SELECT "activo" FROM "Coleccion" WHERE "id" = ${coleccionId} FOR SHARE`;
+      if (!coleccion?.activo) return { status: 409, message: "No se puede asignar un drop retirado o inexistente" };
+    }
     if (actual.creadoDesdeCompras && web === true && !actual.web) {
       const ingresosConfirmados = await tx.partidaInventario.count({
         where: { variante: { productoId: id }, ingreso: { estado: "confirmado" } },

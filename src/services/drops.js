@@ -45,8 +45,7 @@ export function seleccionarDrops(drops, cantidades, ahora) {
   const activo = activos[0] ?? null;
   const futuro = drops.filter((drop) => drop.activo && dropPreparado(drop) && drop.fechaLanzamiento && drop.fechaLanzamiento > ahora && !drop.fechaCierre)
     .sort((a, b) => new Date(a.fechaLanzamiento).getTime() - new Date(b.fechaLanzamiento).getTime() || b.id - a.id)[0] ?? null;
-  const historicoDisponible = lanzados.find((drop) => (cantidades.get(drop.id) ?? 0) > 0);
-  const destacado = activo ?? historicoDisponible ?? lanzados[0] ?? null;
+  const destacado = activo;
   return { activo, futuro, destacado, agotado: destacado ? !(cantidades.get(destacado.id) ?? 0) : false, lanzados };
 }
 

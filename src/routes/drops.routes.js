@@ -26,12 +26,11 @@ router.get("/drops/inicio", asyncHandler(async (req, res) => {
 }));
 
 router.get("/drops/categorias", asyncHandler(async (req, res) => {
-  const { destacado, agotado, lanzados } = await contextoDrops();
+  const { destacado, agotado } = await contextoDrops();
   res.set("Cache-Control", "no-store").json({
     destacado: destacado ? { id: destacado.id, nombre: destacado.nombre,
       imagenUrl: destacado.imagenUrl, urlColeccion: `/colecciones/${destacado.id}`, agotado } : null,
-    colecciones: lanzados.slice(0, 3).map((drop) => ({ id: drop.id, nombre: drop.nombre,
-      fechaLanzamiento: drop.fechaLanzamiento, urlColeccion: `/colecciones/${drop.id}` })),
+    colecciones: [],
   });
 }));
 
