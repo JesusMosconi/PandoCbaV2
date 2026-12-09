@@ -8,6 +8,8 @@ import rutasPublicas from "../src/routes/drops.routes.js";
 import rutasColecciones from "../src/routes/colecciones.routes.js";
 import rutasCarrito from "../src/routes/carrito.routes.js";
 import rutasImagenesProducto from "../src/routes/img-producto.routes.js";
+import rutasProductos from "../src/routes/productos.routes.js";
+import rutasCompras from "../src/routes/admin-compras.routes.js";
 import { estadoDrop, seleccionarDrops, dropPreparado, cantidadesDisponibles, decidirActivacion, activarDrops } from "../src/services/drops.js";
 import { validarDatos, validarProgramacion, datosDrop } from "../src/routes/admin-drops.routes.js";
 import { esProductoPublicado, whereProductoPublicado } from "../src/utils/visibilidad-producto.js";
@@ -31,7 +33,7 @@ test("estado distingue borrador, futuro, pendiente, activo, agotado y cierre irr
   assert.equal(estadoDrop(drop(1, "2026-10-25T00:00:00Z", { activo: false }), ahora).estado, "retirado");
 });
 
-test("prioriza activo, futuro más cercano, y último lanzado disponible con empate por id", () => {
+test("prioriza activo y futuro cercano sin destacar drops finalizados", () => {
   const viejo = drop(1, "2026-10-20T00:00:00Z");
   const reciente = drop(2, "2026-10-23T00:00:00Z");
   const empatado = drop(3, "2026-10-23T00:00:00Z");
@@ -39,7 +41,7 @@ test("prioriza activo, futuro más cercano, y último lanzado disponible con emp
   const futuroCercano = drop(5, "2026-11-01T00:00:00Z");
   const cantidades = new Map([[1, 1], [2, 0], [3, 1], [4, 0], [5, 0]]);
   let seleccion = seleccionarDrops([viejo, reciente, empatado, futuroLejano, futuroCercano], cantidades, ahora);
-  assert.equal(seleccion.destacado.id, 3);
+  assert.equal(seleccion.destacado, null);
   assert.equal(seleccion.futuro.id, 5);
   assert.deepEqual(seleccion.lanzados.map((item) => item.id), [3, 2, 1]);
   seleccion = seleccionarDrops([viejo, { ...reciente, activo: false }, { ...empatado, fechaActivacion: ahora }, futuroCercano], cantidades, ahora);
@@ -47,10 +49,9 @@ test("prioriza activo, futuro más cercano, y último lanzado disponible con emp
   assert.equal(seleccion.destacado.id, 3);
   assert.deepEqual(seleccion.lanzados.map((item) => item.id), [3, 1]);
   seleccion = seleccionarDrops([viejo, reciente, empatado], new Map([[1, 0], [2, 0], [3, 0]]), ahora);
-  assert.equal(seleccion.destacado.id, 3);
-  assert.equal(seleccion.agotado, true);
+  assert.equal(seleccion.destacado, null);
   seleccion = seleccionarDrops([viejo, reciente, empatado], new Map([[1, 1], [2, 0], [3, 1]]), ahora);
-  assert.equal(seleccion.destacado.id, 3);
+  assert.equal(seleccion.destacado, null);
 });
 
 test("no anuncia registros heredados incompletos ni acepta programación inválida", () => {
@@ -90,6 +91,62 @@ test("la publicación pública exige activación registrada y conserva históric
   assert.deepEqual(whereProductoPublicado.OR, [
     { coleccionId: null }, { coleccion: { is: { fechaActivacion: { not: null } } } },
   ]);
+});
+
+test("productos rechaza nuevas asignaciones a retirados y conserva una asociación histórica", async () => {
+  const original = { usuario: prisma.usuario.findUnique, coleccion: prisma.coleccion.findUnique,
+    transaccion: prisma.$transaction, producto: prisma.producto.create };
+  const secretoPrevio = process.env.JWT_SECRET;
+  process.env.JWT_SECRET = "secreto-asignacion-drops";
+  const precio = { equals: (valor) => Number(valor) === 100 };
+  const producto = { id: 10, nombre: "Remera", precio, categoriaId: 1, coleccionId: 7,
+    activo: true, web: false, creadoDesdeCompras: false };
+  const creados = [];
+  prisma.usuario.findUnique = async ({ select }) => select.activo ? { activo: true } : { rol: "admin" };
+  prisma.coleccion.findUnique = async ({ where }) => ({ id: where.id, activo: where.id !== 7 });
+  prisma.$transaction = async (callback) => callback({
+    $queryRaw: async (parts, id) => {
+      if (!parts.join("").includes("Coleccion")) return [];
+      assert.match(parts.join(""), /FOR SHARE/);
+      return [{ activo: id !== 7 }];
+    },
+    producto: { findUnique: async () => producto, update: async ({ data }) => {
+      Object.assign(producto, { ...data, precio }); return producto;
+    },
+      create: async ({ data }) => { creados.push(data); return { id: 11, ...data }; } },
+    vigenciaPrecio: { findFirst: async () => null },
+  });
+  prisma.producto.create = async ({ data }) => { creados.push(data); return { id: 12, ...data }; };
+  const app = express(); app.use(express.json()); app.use("/api", rutasProductos, rutasCompras);
+  app.use((error, _req, res, _next) => res.status(500).json({ message: error.message }));
+  const servidor = app.listen(0, "127.0.0.1");
+  try {
+    if (!servidor.listening) await new Promise((resolve) => servidor.once("listening", resolve));
+    const base = `http://127.0.0.1:${servidor.address().port}/api`;
+    const token = jwt.sign({ id: 1 }, process.env.JWT_SECRET);
+    const enviar = (ruta, method, body) => fetch(`${base}${ruta}`, { method, headers: {
+      Authorization: `Bearer ${token}`, "Content-Type": "application/json",
+    }, body: JSON.stringify(body) });
+    const datos = { nombre: "Remera", precio: 100, categoriaId: 1, activo: true, web: false };
+    assert.equal((await enviar("/productos", "POST", { ...datos, coleccionId: 7 })).status, 409);
+    assert.equal((await enviar("/admin/compras/productos", "POST", { nombre: "Nueva", precio: 100,
+      categoriaId: 1, coleccionId: 7 })).status, 409);
+    assert.equal((await enviar("/productos/10", "PUT", { ...datos, coleccionId: 7 })).status, 200);
+    assert.equal(producto.coleccionId, 7);
+    assert.equal((await enviar("/productos/10", "PUT", { ...datos, coleccionId: 8 })).status, 200);
+    assert.equal(producto.coleccionId, 8);
+    assert.equal((await enviar("/productos/10", "PUT", { ...datos, coleccionId: 7 })).status, 409);
+    assert.equal(producto.coleccionId, 8);
+    assert.equal(creados.length, 0);
+  } finally {
+    await new Promise((resolve) => servidor.close(resolve));
+    prisma.usuario.findUnique = original.usuario;
+    prisma.coleccion.findUnique = original.coleccion;
+    prisma.$transaction = original.transaccion;
+    prisma.producto.create = original.producto;
+    if (secretoPrevio === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = secretoPrevio;
+  }
 });
 
 test("checkout rechaza un producto de drop sin activación y lo acepta tras lanzarse", async () => {
@@ -189,7 +246,7 @@ test("la activación respeta inicio, fin, empate y cierre manual tras recuperar 
   assert.equal(decidirActivacion([vigente, empatadoMenor, empatadoMayor, futuro, vencido], cantidades, ahora), null);
 });
 
-test("categorías limita tres lanzados y elige último disponible o agotado sin futuros ni retirados", () => {
+test("categorías no destaca históricos disponibles o agotados", () => {
   const lanzados = [
     drop(1, "2026-10-19T00:00:00Z"), drop(2, "2026-10-20T00:00:00Z"),
     drop(3, "2026-10-21T00:00:00Z"), drop(4, "2026-10-22T00:00:00Z"),
@@ -199,12 +256,11 @@ test("categorías limita tres lanzados y elige último disponible o agotado sin 
   const incompleto = drop(7, "2026-10-24T00:00:00Z", { imagenUrl: null });
   const drops = [...lanzados, futuro, retirado, incompleto];
   let seleccion = seleccionarDrops(drops, new Map([[1, 1], [2, 1], [3, 0], [4, 0]]), ahora);
-  assert.equal(seleccion.destacado.id, 2);
+  assert.equal(seleccion.destacado, null);
   assert.deepEqual(seleccion.lanzados.slice(0, 3).map((item) => item.id), [4, 3, 2]);
   assert.equal(seleccion.futuro.id, 5);
   seleccion = seleccionarDrops(drops, new Map(), ahora);
-  assert.equal(seleccion.destacado.id, 4);
-  assert.equal(seleccion.agotado, true);
+  assert.equal(seleccion.destacado, null);
   seleccion = seleccionarDrops([futuro, retirado, incompleto], new Map(), ahora);
   assert.equal(seleccion.destacado, null);
   assert.deepEqual(seleccion.lanzados, []);
@@ -219,7 +275,7 @@ test("rutas administrativas exigen rol vigente y las lecturas públicas no escri
   const secretoPrevio = process.env.JWT_SECRET;
   process.env.JWT_SECRET = "secreto-de-prueba-drops";
   let rol = "cliente";
-  let colecciones = [drop(1, "2026-11-18T00:00:00Z")];
+  let colecciones = [drop(1, new Date(Date.now() + 86_400_000).toISOString())];
   let marca = null;
   let productos = [];
   prisma.usuario.findUnique = async ({ select }) => select.activo ? { activo: true } : { rol };
@@ -258,19 +314,17 @@ test("rutas administrativas exigen rol vigente y las lecturas públicas no escri
     productos = [{ id: 10, coleccionId: 2, talles: [{ id: 100, stock: 1 }] }];
     respuesta = await fetch(`${base}/drops/categorias`);
     const categorias = await respuesta.json();
-    assert.equal(categorias.destacado.id, 2);
-    assert.equal(categorias.destacado.agotado, false);
-    assert.deepEqual(categorias.colecciones.map((item) => item.id), [4, 3, 2]);
+    assert.equal(categorias.destacado, null);
+    assert.deepEqual(categorias.colecciones, []);
     productos = [];
     respuesta = await fetch(`${base}/drops/categorias`);
-    assert.deepEqual((await respuesta.json()).destacado, { id: 4, nombre: "Drop 4",
-      imagenUrl: "https://example.test/portada.jpg", urlColeccion: "/colecciones/4", agotado: true });
+    assert.equal((await respuesta.json()).destacado, null);
     const [inicioConcurrente, categoriasConcurrente] = await Promise.all([
       fetch(`${base}/drops/inicio`), fetch(`${base}/drops/categorias`),
     ]);
     assert.equal(inicioConcurrente.status, 200);
     assert.equal(categoriasConcurrente.status, 200);
-    assert.deepEqual((await categoriasConcurrente.json()).colecciones.map((item) => item.id), [4, 3, 2]);
+    assert.deepEqual((await categoriasConcurrente.json()).colecciones, []);
   } finally {
     await new Promise((resolve) => servidor.close(resolve));
     prisma.usuario.findUnique = original.usuario;

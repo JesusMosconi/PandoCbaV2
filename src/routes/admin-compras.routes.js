@@ -14,7 +14,7 @@ const router = Router();
 router.use("/admin/compras", verificarToken, esAdmin);
 
 const camposIngreso = [
-  "proveedorId", "fechaCompra", "fechaRecepcion", "lineas", "gastosAdicionales",
+  "proveedorId", "fechaCompra", "fechaEsperada", "fechaRecepcion", "lineas", "gastosAdicionales",
   "observaciones", "comprobanteReferencia",
 ];
 const idPositivo = (valor) => validarIdentificador(valor) ? null : Number(valor);
@@ -41,11 +41,11 @@ router.get("/admin/compras", asyncHandler(async (req, res) => {
 }));
 
 router.post("/admin/compras", asyncHandler(async (req, res) => {
-  const error = validarCamposPermitidos(req.body, ["proveedorId", "fechaCompra", "fechaRecepcion", "lineas"], camposIngreso);
+  const error = validarCamposPermitidos(req.body, ["proveedorId", "fechaCompra", "lineas"], camposIngreso);
   if (error) return res.status(400).json({ codigo: "ENTRADA_INVALIDA", message: error });
-  const { proveedorId, fechaCompra, fechaRecepcion, lineas, gastosAdicionales, observaciones, comprobanteReferencia } = req.body;
+  const { proveedorId, fechaCompra, fechaEsperada, fechaRecepcion, lineas, gastosAdicionales, observaciones, comprobanteReferencia } = req.body;
   res.status(201).set("Cache-Control", "no-store").json(await crearBorradorIngreso({
-    proveedorId, fechaCompra, fechaRecepcion, lineas, gastosAdicionales, observaciones, comprobanteReferencia,
+    proveedorId, fechaCompra, fechaEsperada, fechaRecepcion, lineas, gastosAdicionales, observaciones, comprobanteReferencia,
   }));
 }));
 
@@ -63,10 +63,17 @@ router.post("/admin/compras/productos", asyncHandler(async (req, res) => {
     || (activo !== undefined && typeof activo !== "boolean")) {
     return res.status(400).json({ codigo: "ENTRADA_INVALIDA", message: "Datos de producto inválidos" });
   }
-  const producto = await prisma.producto.create({ data: {
-    nombre: nombre.trim(), precio, categoriaId, descripcion,
-    coleccionId, activo: activo ?? true, web: false, creadoDesdeCompras: true,
-  } });
+  const producto = await prisma.$transaction(async (tx) => {
+    if (coleccionId != null) {
+      const [coleccion] = await tx.$queryRaw`SELECT "activo" FROM "Coleccion" WHERE "id" = ${coleccionId} FOR SHARE`;
+      if (!coleccion?.activo) return null;
+    }
+    return tx.producto.create({ data: {
+      nombre: nombre.trim(), precio, categoriaId, descripcion,
+      coleccionId, activo: activo ?? true, web: false, creadoDesdeCompras: true,
+    } });
+  });
+  if (!producto) return res.status(409).json({ codigo: "DROP_NO_ASIGNABLE", message: "No se puede asignar un drop retirado o inexistente" });
   res.status(201).set("Cache-Control", "no-store").json(producto);
 }));
 
@@ -81,11 +88,11 @@ router.get("/admin/compras/:id", asyncHandler(async (req, res) => {
 router.put("/admin/compras/:id", asyncHandler(async (req, res) => {
   const id = idPositivo(req.params.id);
   if (!id) return res.status(400).json({ codigo: "ENTRADA_INVALIDA", message: "Identificador inválido" });
-  const error = validarCamposPermitidos(req.body, ["proveedorId", "fechaCompra", "fechaRecepcion", "lineas"], camposIngreso);
+  const error = validarCamposPermitidos(req.body, ["proveedorId", "fechaCompra", "lineas"], camposIngreso);
   if (error) return res.status(400).json({ codigo: "ENTRADA_INVALIDA", message: error });
-  const { proveedorId, fechaCompra, fechaRecepcion, lineas, gastosAdicionales, observaciones, comprobanteReferencia } = req.body;
+  const { proveedorId, fechaCompra, fechaEsperada, fechaRecepcion, lineas, gastosAdicionales, observaciones, comprobanteReferencia } = req.body;
   res.set("Cache-Control", "no-store").json(await editarBorradorIngreso(id, {
-    proveedorId, fechaCompra, fechaRecepcion, lineas, gastosAdicionales, observaciones, comprobanteReferencia,
+    proveedorId, fechaCompra, fechaEsperada, fechaRecepcion, lineas, gastosAdicionales, observaciones, comprobanteReferencia,
   }));
 }));
 

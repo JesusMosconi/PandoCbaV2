@@ -14,23 +14,39 @@ export class ErrorCompra extends Error {
   }
 }
 
-function validarEntrada(entrada) {
+export function validarEntrada(entrada) {
   const campos = [];
   if (validarIdentificador(entrada.proveedorId, "proveedorId")) campos.push("proveedorId");
   if (validarFecha(entrada.fechaCompra, "fechaCompra")) campos.push("fechaCompra");
-  if (validarFecha(entrada.fechaRecepcion, "fechaRecepcion")) campos.push("fechaRecepcion");
+  if (entrada.fechaEsperada === undefined && entrada.fechaRecepcion === undefined) campos.push("fechaEsperada");
+  if (entrada.fechaEsperada !== undefined && validarFecha(entrada.fechaEsperada, "fechaEsperada")) campos.push("fechaEsperada");
+  if (entrada.fechaRecepcion !== undefined && validarFecha(entrada.fechaRecepcion, "fechaRecepcion")) campos.push("fechaRecepcion");
   if (!campos.includes("fechaCompra") && !campos.includes("fechaRecepcion")
-    && entrada.fechaRecepcion < entrada.fechaCompra) campos.push("fechaRecepcion");
+    && entrada.fechaRecepcion !== undefined && entrada.fechaRecepcion < entrada.fechaCompra) campos.push("fechaRecepcion");
   if (!Array.isArray(entrada.lineas) || entrada.lineas.length === 0) campos.push("lineas");
   const variantes = new Set();
   for (const [indice, linea] of (Array.isArray(entrada.lineas) ? entrada.lineas : []).entries()) {
     if (!linea || typeof linea !== "object" || Array.isArray(linea)
-      || Object.keys(linea).some((campo) => !["varianteId", "cantidad", "costoUnitario"].includes(campo))) {
+      || Object.keys(linea).some((campo) => !["varianteId", "cantidad", "cantidadEsperada", "cantidadFallada", "costoUnitario"].includes(campo))) {
       campos.push(`lineas.${indice}`);
       continue;
     }
     if (validarIdentificador(linea.varianteId, "varianteId")) campos.push(`lineas.${indice}.varianteId`);
-    if (validarCantidad(linea.cantidad)) campos.push(`lineas.${indice}.cantidad`);
+    if (linea.cantidad === undefined ? entrada.fechaRecepcion !== undefined
+      : !Number.isSafeInteger(linea.cantidad) || linea.cantidad < 0) campos.push(`lineas.${indice}.cantidad`);
+    if (entrada.fechaRecepcion === undefined && linea.cantidad !== undefined && linea.cantidad !== 0) {
+      campos.push(`lineas.${indice}.cantidad`);
+    }
+    if (linea.cantidadFallada !== undefined
+      && (!Number.isSafeInteger(linea.cantidadFallada) || linea.cantidadFallada < 0
+        || (entrada.fechaRecepcion === undefined && linea.cantidadFallada !== 0))) {
+      campos.push(`lineas.${indice}.cantidadFallada`);
+    }
+    if (linea.cantidad === undefined && linea.cantidadEsperada === undefined) campos.push(`lineas.${indice}.cantidadEsperada`);
+    if (linea.cantidadEsperada !== undefined
+      && (!Number.isSafeInteger(linea.cantidadEsperada) || linea.cantidadEsperada < 0)) {
+      campos.push(`lineas.${indice}.cantidadEsperada`);
+    }
     if (validarImporte(linea.costoUnitario, "costoUnitario")) campos.push(`lineas.${indice}.costoUnitario`);
     if (variantes.has(linea.varianteId)) campos.push(`lineas.${indice}.varianteId`);
     variantes.add(linea.varianteId);
@@ -75,9 +91,12 @@ function huellaResumenIngreso(ingreso) {
     id: ingreso.id,
     proveedorId: ingreso.proveedorId,
     fechaCompra: ingreso.fechaCompra.toISOString().slice(0, 10),
-    fechaRecepcion: ingreso.fechaRecepcion.toISOString().slice(0, 10),
+    fechaEsperada: ingreso.fechaEsperada.toISOString().slice(0, 10),
+    fechaRecepcion: ingreso.fechaRecepcion?.toISOString().slice(0, 10) ?? null,
     lineas: ingreso.lineas.filter((linea) => linea.activo).map((linea) => ({
-      varianteId: linea.varianteId, cantidad: linea.cantidad, costoUnitario: linea.costoUnitario.toFixed(2),
+      varianteId: linea.varianteId, cantidad: linea.cantidad,
+      cantidadEsperada: linea.cantidadEsperada, cantidadFallada: linea.cantidadFallada,
+      costoUnitario: linea.costoUnitario.toFixed(2),
     })).sort((a, b) => a.varianteId - b.varianteId),
     gastos: ingreso.gastosAdicionales.filter((gasto) => gasto.activo).map((gasto) => ({
       id: gasto.id, concepto: gasto.concepto, importe: gasto.importe.toFixed(2),
@@ -120,11 +139,15 @@ export async function crearBorradorIngreso(entrada) {
       data: {
         proveedorId: entrada.proveedorId,
         fechaCompra: new Date(`${entrada.fechaCompra}T00:00:00.000Z`),
-        fechaRecepcion: new Date(`${entrada.fechaRecepcion}T00:00:00.000Z`),
+        fechaEsperada: new Date(`${entrada.fechaEsperada ?? entrada.fechaRecepcion}T00:00:00.000Z`),
+        fechaRecepcion: entrada.fechaRecepcion ? new Date(`${entrada.fechaRecepcion}T00:00:00.000Z`) : null,
         observaciones: entrada.observaciones?.trim() || null,
         comprobanteReferencia: entrada.comprobanteReferencia?.trim() || null,
         lineas: { create: entrada.lineas.map((linea) => ({
-          varianteId: linea.varianteId, cantidad: linea.cantidad, costoUnitario: linea.costoUnitario,
+          varianteId: linea.varianteId, cantidad: linea.cantidad ?? 0,
+          cantidadEsperada: linea.cantidadEsperada ?? linea.cantidad,
+          cantidadFallada: linea.cantidadFallada ?? 0,
+          costoUnitario: linea.costoUnitario,
         })) },
         gastosAdicionales: { create: (entrada.gastosAdicionales ?? []).map((gasto) => ({
           concepto: gasto.concepto.trim(), importe: gasto.importe,
@@ -153,7 +176,8 @@ export async function editarBorradorIngreso(id, entrada) {
       data: {
         proveedorId: entrada.proveedorId,
         fechaCompra: new Date(`${entrada.fechaCompra}T00:00:00.000Z`),
-        fechaRecepcion: new Date(`${entrada.fechaRecepcion}T00:00:00.000Z`),
+        fechaEsperada: new Date(`${entrada.fechaEsperada ?? entrada.fechaRecepcion}T00:00:00.000Z`),
+        fechaRecepcion: entrada.fechaRecepcion ? new Date(`${entrada.fechaRecepcion}T00:00:00.000Z`) : null,
         observaciones: entrada.observaciones?.trim() || null,
         comprobanteReferencia: entrada.comprobanteReferencia?.trim() || null,
       },
@@ -170,10 +194,14 @@ export async function editarBorradorIngreso(id, entrada) {
       if (previa) {
         await tx.lineaIngreso.update({
           where: { id: previa.id },
-          data: { cantidad: linea.cantidad, costoUnitario: linea.costoUnitario, activo: true },
+          data: { cantidad: linea.cantidad ?? 0, cantidadEsperada: linea.cantidadEsperada ?? linea.cantidad,
+            cantidadFallada: linea.cantidadFallada ?? 0,
+            costoUnitario: linea.costoUnitario, activo: true },
         });
       } else {
-        await tx.lineaIngreso.create({ data: { ingresoId: id, ...linea } });
+        await tx.lineaIngreso.create({ data: { ingresoId: id, ...linea, cantidad: linea.cantidad ?? 0,
+          cantidadFallada: linea.cantidadFallada ?? 0,
+          cantidadEsperada: linea.cantidadEsperada ?? linea.cantidad } });
       }
     }
     await tx.gastoAdicionalCompra.updateMany({ where: { ingresoId: id, activo: true }, data: { activo: false } });
@@ -219,7 +247,8 @@ export async function resumenIngreso(id) {
   if (ingreso.estado !== "borrador") throw new ErrorCompra(409, "INGRESO_NO_EDITABLE", "El ingreso ya no es un borrador");
   const campos = [];
   if (!ingreso.proveedor.activo) campos.push("proveedorId");
-  if (!ingreso.lineas.some((linea) => linea.activo)) campos.push("lineas");
+  if (!ingreso.fechaRecepcion) campos.push("fechaRecepcion");
+  if (!ingreso.lineas.some((linea) => linea.activo && linea.cantidad + linea.cantidadFallada > 0)) campos.push("lineas");
   if (campos.length) throw new ErrorCompra(409, "INGRESO_BLOQUEADO", "Corregí el ingreso antes de confirmar", campos);
   return ingreso;
 }
@@ -242,6 +271,7 @@ export async function confirmarIngreso(id, { claveOperacion, resumenAceptado }, 
         throw new ErrorCompra(409, "INGRESO_YA_CONFIRMADO", "El ingreso ya fue confirmado con otra intención");
       }
       if (ingreso.estado !== "borrador") throw new ErrorCompra(409, "INGRESO_NO_CONFIRMABLE", "El ingreso no admite confirmación");
+      if (!ingreso.fechaRecepcion) throw new ErrorCompra(409, "RECEPCION_PENDIENTE", "Registrá la fecha de recepción antes de confirmar");
       if (ingreso.huellaResumen !== resumenAceptado) {
         throw new ErrorCompra(409, "RESUMEN_CAMBIO", "El ingreso cambió; revisá el resumen vigente");
       }
@@ -250,7 +280,10 @@ export async function confirmarIngreso(id, { claveOperacion, resumenAceptado }, 
       const [proveedor] = await tx.$queryRaw`SELECT "activo" FROM "Proveedor" WHERE "id" = ${ingreso.proveedorId} FOR SHARE`;
       if (!proveedor?.activo) throw new ErrorCompra(409, "PROVEEDOR_INACTIVO", "El proveedor está inactivo");
       const lineas = ingreso.lineas.filter((linea) => linea.activo);
-      if (!lineas.length) throw new ErrorCompra(409, "INGRESO_SIN_LINEAS", "El ingreso no tiene líneas activas");
+      if (!lineas.some((linea) => linea.cantidad + linea.cantidadFallada > 0)) {
+        throw new ErrorCompra(409, "INGRESO_SIN_UNIDADES", "El ingreso no tiene unidades llegadas");
+      }
+      const recibidas = lineas.filter((linea) => linea.cantidad > 0);
       // La activación y la suspensión del corte bloquean esta fila en exclusiva.
       // Leerla antes de bloquear variantes mantiene el mismo orden de bloqueos.
       await tx.$executeRaw`INSERT INTO "EstadoCorteInventario" ("id", "actualizadoEn")
@@ -260,7 +293,7 @@ export async function confirmarIngreso(id, { claveOperacion, resumenAceptado }, 
       if (corte?.suspendido) {
         throw new ErrorCompra(409, "INVENTARIO_SUSPENDIDO", "El inventario está suspendido durante el corte");
       }
-      const ids = await bloquearVariantes(tx, lineas.map((linea) => linea.varianteId));
+      const ids = await bloquearVariantes(tx, recibidas.map((linea) => linea.varianteId));
       const variantes = await tx.talleProducto.findMany({
         where: { id: { in: ids } }, select: { id: true, stock: true, inicioInventarioCero: true },
       });
@@ -296,7 +329,7 @@ export async function confirmarIngreso(id, { claveOperacion, resumenAceptado }, 
         }
       }
       const ahora = await horaBaseDatos(tx);
-      for (const linea of lineas) {
+      for (const linea of recibidas) {
         const partida = await tx.partidaInventario.create({
           data: {
             varianteId: linea.varianteId,

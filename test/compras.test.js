@@ -17,10 +17,20 @@ async function conEscenario(prueba, { varianteNueva = true } = {}) {
   const proveedorIds = [];
   const varianteIds = [escenario.variante.id];
   const talleIds = [];
+  const corte = await escenario.prisma.estadoCorteInventario.findUnique({ where: { id: 1 } });
+  async function conciliarVariante(varianteId) {
+    if (corte?.estado !== "activo") return;
+    await escenario.prisma.estadoCorteVariante.create({ data: {
+      varianteId, corteId: corte.id, estado: "conciliado", origen: "nueva",
+      saldoCapturado: 0, comprometido: 0, diferencia: 0,
+      conciliadoEn: new Date(), conciliadoPorId: escenario.usuarios[0].id,
+    } });
+  }
   if (varianteNueva) {
     await escenario.prisma.talleProducto.update({
       where: { id: escenario.variante.id }, data: { inicioInventarioCero: true },
     });
+    await conciliarVariante(escenario.variante.id);
   }
   const contexto = {
     ...escenario,
@@ -38,6 +48,7 @@ async function conEscenario(prueba, { varianteNueva = true } = {}) {
         stock: 0, estado: "activo", inicioInventarioCero: true,
       } });
       varianteIds.push(variante.id);
+      await conciliarVariante(variante.id);
       return variante;
     },
   };
@@ -55,6 +66,7 @@ async function conEscenario(prueba, { varianteNueva = true } = {}) {
     await escenario.prisma.ingreso.deleteMany({ where: { id: { in: ingresoIds } } });
     await escenario.prisma.eventoProveedor.deleteMany({ where: { proveedorId: { in: proveedorIds } } });
     await escenario.prisma.proveedor.deleteMany({ where: { id: { in: proveedorIds } } });
+    await escenario.prisma.estadoCorteVariante.deleteMany({ where: { varianteId: { in: varianteIds } } });
     for (const id of varianteIds.slice(1)) await escenario.prisma.talleProducto.delete({ where: { id } });
     for (const id of talleIds) await escenario.prisma.talle.delete({ where: { id } });
     await escenario.limpiar();
@@ -89,7 +101,7 @@ test("valida fechas, cantidades, costos y variantes repetidas antes de escribir"
     const base = entrada(proveedor.id, escenario.variante.id);
     for (const cambios of [
       { fechaRecepcion: "2026-10-15" },
-      { lineas: [{ ...base.lineas[0], cantidad: 0 }] },
+      { lineas: [{ ...base.lineas[0], cantidad: -1 }] },
       { lineas: [{ ...base.lineas[0], costoUnitario: "-1.00" }] },
       { lineas: [base.lineas[0], base.lineas[0]] },
       { gastosAdicionales: [{ concepto: "Flete", importe: "-0.01" }] },
@@ -131,6 +143,135 @@ test("dos variantes y un gasto se confirman una vez aun con reintentos simultán
     await assert.rejects(confirmarIngreso(ingreso.id, {
       claveOperacion: randomUUID(), resumenAceptado: resumen.huellaResumen,
     }, escenario.actorId), (error) => error.codigo === "INGRESO_YA_CONFIRMADO");
+  });
+});
+
+test("faltante completo en una línea no crea partida y solo lo recibido suma stock", async () => {
+  await conEscenario(async (escenario) => {
+    const proveedor = await escenario.proveedor();
+    const segunda = await escenario.otraVariante();
+    const ingreso = await crearBorradorIngreso(entrada(proveedor.id, escenario.variante.id, {
+      lineas: [
+        { varianteId: escenario.variante.id, cantidadEsperada: 3, cantidad: 0, costoUnitario: "100.00" },
+        { varianteId: segunda.id, cantidadEsperada: 4, cantidad: 2, costoUnitario: "150.00" },
+      ],
+    }));
+    assert.equal(ingreso.importeMercaderia, "300.00");
+    assert.deepEqual(ingreso.lineas.map(({ cantidadEsperada, cantidad }) => [cantidadEsperada, cantidad]), [[3, 0], [4, 2]]);
+    const resumen = await resumenIngreso(ingreso.id);
+    const confirmado = await confirmarIngreso(ingreso.id, {
+      claveOperacion: randomUUID(), resumenAceptado: resumen.huellaResumen,
+    }, escenario.actorId);
+    assert.equal(confirmado.estado, "confirmado");
+    assert.equal(await escenario.prisma.partidaInventario.count({ where: { ingresoId: ingreso.id } }), 1);
+    assert.equal(await escenario.prisma.movimientoInventario.count({ where: { ingresoId: ingreso.id } }), 1);
+    const stocks = await escenario.prisma.talleProducto.findMany({
+      where: { id: { in: [escenario.variante.id, segunda.id] } }, orderBy: { id: "asc" }, select: { stock: true },
+    });
+    assert.deepEqual(stocks.map(({ stock }) => stock), [0, 2]);
+  });
+});
+
+test("un ingreso sin unidades recibidas no se puede revisar ni confirmar", async () => {
+  await conEscenario(async (escenario) => {
+    const proveedor = await escenario.proveedor();
+    const ingreso = await crearBorradorIngreso(entrada(proveedor.id, escenario.variante.id, {
+      lineas: [{ varianteId: escenario.variante.id, cantidadEsperada: 2, cantidad: 0, costoUnitario: "100.00" }],
+    }));
+    await assert.rejects(resumenIngreso(ingreso.id), (error) => error.codigo === "INGRESO_BLOQUEADO");
+    await assert.rejects(confirmarIngreso(ingreso.id, {
+      claveOperacion: randomUUID(), resumenAceptado: ingreso.huellaResumen,
+    }, escenario.actorId), (error) => error.codigo === "INGRESO_SIN_UNIDADES");
+    assert.equal(await escenario.prisma.movimientoInventario.count({ where: { ingresoId: ingreso.id } }), 0);
+  });
+});
+
+test("un pedido pendiente no modifica stock hasta registrar y confirmar la recepción", async () => {
+  await conEscenario(async (escenario) => {
+    const proveedor = await escenario.proveedor();
+    const pedido = await crearBorradorIngreso({
+      proveedorId: proveedor.id, fechaCompra: "2026-12-01", fechaEsperada: "2026-12-08",
+      lineas: [{ varianteId: escenario.variante.id, cantidadEsperada: 5, costoUnitario: "100.00" }],
+    });
+    assert.equal(pedido.fechaRecepcion, null);
+    assert.equal(pedido.lineas[0].cantidad, 0);
+    assert.equal(await escenario.prisma.partidaInventario.count({ where: { ingresoId: pedido.id } }), 0);
+    await assert.rejects(resumenIngreso(pedido.id), (error) => error.codigo === "INGRESO_BLOQUEADO");
+    const recibido = await editarBorradorIngreso(pedido.id, {
+      proveedorId: proveedor.id, fechaCompra: "2026-12-01", fechaEsperada: "2026-12-08",
+      fechaRecepcion: "2026-12-09",
+      lineas: [{ varianteId: escenario.variante.id, cantidadEsperada: 5, cantidad: 3, costoUnitario: "100.00" }],
+    });
+    assert.equal(recibido.fechaEsperada.toISOString().slice(0, 10), "2026-12-08");
+    const resumen = await resumenIngreso(pedido.id);
+    await confirmarIngreso(pedido.id, { claveOperacion: randomUUID(), resumenAceptado: resumen.huellaResumen }, escenario.actorId);
+    assert.equal((await escenario.prisma.talleProducto.findUnique({ where: { id: escenario.variante.id } })).stock, 3);
+    assert.equal(await escenario.prisma.partidaInventario.count({ where: { ingresoId: pedido.id } }), 1);
+  });
+});
+
+test("las falladas se registran para devolver sin costo ni stock de mercadería apta", async () => {
+  await conEscenario(async (escenario) => {
+    const proveedor = await escenario.proveedor();
+    const ingreso = await crearBorradorIngreso({ proveedorId: proveedor.id,
+      fechaCompra: "2026-12-01", fechaEsperada: "2026-12-08", fechaRecepcion: "2026-12-09",
+      lineas: [{ varianteId: escenario.variante.id, cantidadEsperada: 10,
+        cantidad: 6, cantidadFallada: 2, costoUnitario: "100.00" }] });
+    assert.equal(ingreso.importeMercaderia, "600.00");
+    assert.equal(ingreso.lineas[0].cantidadFallada, 2);
+    const resumen = await resumenIngreso(ingreso.id);
+    await confirmarIngreso(ingreso.id, { claveOperacion: randomUUID(), resumenAceptado: resumen.huellaResumen }, escenario.actorId);
+    assert.equal((await escenario.prisma.talleProducto.findUnique({ where: { id: escenario.variante.id } })).stock, 6);
+    assert.equal(await escenario.prisma.movimientoInventario.count({ where: { ingresoId: ingreso.id } }), 1);
+  });
+});
+
+test("una entrega completamente fallada se confirma sin inventar stock ni costo de mercadería", async () => {
+  await conEscenario(async (escenario) => {
+    const proveedor = await escenario.proveedor();
+    const ingreso = await crearBorradorIngreso({ proveedorId: proveedor.id,
+      fechaCompra: "2026-12-01", fechaEsperada: "2026-12-08", fechaRecepcion: "2026-12-09",
+      lineas: [{ varianteId: escenario.variante.id, cantidadEsperada: 2,
+        cantidad: 0, cantidadFallada: 2, costoUnitario: "100.00" }] });
+    const resumen = await resumenIngreso(ingreso.id);
+    assert.equal(resumen.importeMercaderia, "0.00");
+    await confirmarIngreso(ingreso.id, { claveOperacion: randomUUID(), resumenAceptado: resumen.huellaResumen }, escenario.actorId);
+    assert.equal((await escenario.prisma.talleProducto.findUnique({ where: { id: escenario.variante.id } })).stock, 0);
+    assert.equal(await escenario.prisma.partidaInventario.count({ where: { ingresoId: ingreso.id } }), 0);
+  });
+});
+
+test("cambiar solo las falladas invalida la revisión anterior antes de confirmar", async () => {
+  await conEscenario(async (escenario) => {
+    const proveedor = await escenario.proveedor();
+    const base = { proveedorId: proveedor.id, fechaCompra: "2026-12-01",
+      fechaEsperada: "2026-12-08", fechaRecepcion: "2026-12-09" };
+    const ingreso = await crearBorradorIngreso({ ...base,
+      lineas: [{ varianteId: escenario.variante.id, cantidadEsperada: 5,
+        cantidad: 3, cantidadFallada: 1, costoUnitario: "100.00" }] });
+    const anterior = await resumenIngreso(ingreso.id);
+    await editarBorradorIngreso(ingreso.id, { ...base,
+      lineas: [{ varianteId: escenario.variante.id, cantidadEsperada: 5,
+        cantidad: 3, cantidadFallada: 2, costoUnitario: "100.00" }] });
+    await assert.rejects(confirmarIngreso(ingreso.id, {
+      claveOperacion: randomUUID(), resumenAceptado: anterior.huellaResumen,
+    }, escenario.actorId), (error) => error.codigo === "RESUMEN_CAMBIO");
+    assert.equal(await escenario.prisma.movimientoInventario.count({ where: { ingresoId: ingreso.id } }), 0);
+  });
+});
+
+test("cambiar solo la cantidad esperada invalida el resumen anterior", async () => {
+  await conEscenario(async (escenario) => {
+    const proveedor = await escenario.proveedor();
+    const ingreso = await crearBorradorIngreso(entrada(proveedor.id, escenario.variante.id));
+    const huella = (await resumenIngreso(ingreso.id)).huellaResumen;
+    await editarBorradorIngreso(ingreso.id, entrada(proveedor.id, escenario.variante.id, {
+      lineas: [{ varianteId: escenario.variante.id, cantidadEsperada: 4, cantidad: 2, costoUnitario: "100.00" }],
+    }));
+    await assert.rejects(confirmarIngreso(ingreso.id, {
+      claveOperacion: randomUUID(), resumenAceptado: huella,
+    }, escenario.actorId), (error) => error.codigo === "RESUMEN_CAMBIO");
+    assert.equal((await resumenIngreso(ingreso.id)).lineas[0].cantidadEsperada, 4);
   });
 });
 

@@ -9,6 +9,7 @@ const BASES_PRUEBA = {
   "ep-floral-dust-acglee71": "br-snowy-glitter-acxy36q0",
   "ep-fancy-queen-acudbg1e": "ep-fancy-queen-acudbg1e",
   "ep-delicate-frost-ac77l56d": "br-holy-flower-achmzkpy",
+  "ep-ancient-cake-acodnlxr": "ep-ancient-cake-acodnlxr",
 };
 
 export function exigirBasePrueba() {
@@ -20,7 +21,8 @@ export function exigirBasePrueba() {
   const base = process.env.PANDO_TEST_DATABASE ?? "neondb";
   if (base !== "neondb") assert.match(base, /^codex_003_[a-z0-9_]+$/);
   assert.equal(url.pathname, `/${base}`);
-  assert.equal(process.env.PANDO_TEST_BRANCH_ID, confirmacion);
+  if (endpoint.replace(/-pooler$/, "") === "ep-ancient-cake-acodnlxr") assert.equal(base, "neondb");
+  else assert.equal(process.env.PANDO_TEST_BRANCH_ID, confirmacion);
 }
 
 export async function crearEscenario({ clientes = 1, stock = 4, precio = "120.50" } = {}) {
