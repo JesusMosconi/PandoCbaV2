@@ -34,7 +34,8 @@ export function validarResultadoPago(resultado, esperado) {
     || resultado.currency !== "ARS" || resultado.country_code !== "ARG") throw inconsistencia();
   if (centavos(resultado.total_amount) !== centavos(esperado.importe)) throw importeIncorrecto();
   if (resultado.status === "processed" && resultado.status_detail === "accredited") {
-    if (centavos(resultado.total_paid_amount) !== centavos(esperado.importe)) throw importeIncorrecto();
+    // Financing can increase what the buyer pays without changing the order amount.
+    if (centavos(resultado.total_paid_amount) < centavos(esperado.importe)) throw importeIncorrecto();
     return "aprobado";
   }
   if (["created", "processing", "action_required"].includes(resultado.status)) return "pendiente";
