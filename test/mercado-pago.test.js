@@ -51,6 +51,7 @@ test("acepta solo URL HTTPS de checkout oficial sin credenciales embebidas", () 
 
 test("acreditación requiere identidad, referencia, moneda e importe exactos", () => {
   assert.equal(validarResultadoPago(resultado, esperado), "aprobado");
+  assert.equal(validarResultadoPago({ ...resultado, total_paid_amount: "62537.50" }, esperado), "aprobado");
   assert.throws(() => validarResultadoPago({ ...resultado, total_paid_amount: "54999.99" }, esperado),
     (e) => e.tipoHallazgo === "importe_incorrecto");
   for (const alteracion of [{ user_id: "999" }, { currency: "USD" }, { total_paid_amount: "54999.99" },
