@@ -275,12 +275,13 @@ saldoMonetarioPendiente: importeDecimal(
   };
 }
 
-export async function listarOrdenesAdmin({ estado, tipoEntrega, canal, metodoPago, pagina = 1, limite = 20 } = {}) {
+export async function listarOrdenesAdmin({ estado, tipoEntrega, canal, metodoPago, esDemostracion, pagina = 1, limite = 20 } = {}) {
   const where = {
     ...(estado ? { estado } : {}),
     ...(tipoEntrega ? { tipoEntrega } : {}),
     ...(canal ? { canal } : {}),
     ...(metodoPago ? { metodoPago } : {}),
+    ...(typeof esDemostracion === "boolean" ? { esDemostracion } : {}),
   };
   const [ahora, total, ordenes] = await Promise.all([
     horaBaseDatos(prisma),
