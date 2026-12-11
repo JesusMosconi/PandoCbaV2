@@ -216,6 +216,7 @@ model LineaIngreso {
   cantidad      Int
   cantidadEsperada Int
   cantidadFallada Int          @default(0)
+  cantidadLlegada Int          @default(0)
   costoUnitario Decimal       @db.Decimal(14, 2)
   activo        Boolean       @default(true)
 

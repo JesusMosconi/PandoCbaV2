@@ -47,3 +47,15 @@ test("la revisión admite falladas separadas de las aptas, pero no cantidades in
   assert.throws(() => validarEntrada({ proveedorId: 1, fechaCompra: "2026-12-01",
     fechaEsperada: "2026-12-08", lineas: [{ ...linea, cantidadFallada: 2 }] }));
 });
+
+test("el excedente conserva llegadas sin aceptar más unidades que las encargadas", () => {
+  assert.doesNotThrow(() => validarEntrada(entrada([{ ...linea,
+    cantidadEsperada: 3, cantidadLlegada: 5, cantidadFallada: 1, cantidad: 3 }] )));
+  for (const cambios of [
+    { cantidadLlegada: -1 }, { cantidadLlegada: 1.5 },
+    { cantidadLlegada: 2, cantidadFallada: 3 },
+    { cantidadLlegada: 5, cantidad: 4 },
+  ]) {
+    assert.throws(() => validarEntrada(entrada([{ ...linea, ...cambios }])));
+  }
+});
