@@ -43,7 +43,10 @@ function responder(resultado, res) {
 }
 
 router.get("/admin/ordenes", asyncHandler(async (req, res) => {
-  const { estado, tipoEntrega, canal, metodoPago } = req.query;
+  const { estado, tipoEntrega, canal, metodoPago, esDemostracion } = req.query;
+  if (esDemostracion !== undefined && !["true", "false"].includes(esDemostracion)) {
+    return res.status(400).json({ message: "Filtro de demostración inválido" });
+  }
   if (estado && (typeof estado !== "string" || !estados.has(estado))) {
     return res.status(400).json({ message: "Filtro de estado inválido" });
   }
@@ -62,7 +65,8 @@ router.get("/admin/ordenes", asyncHandler(async (req, res) => {
     return res.status(400).json({ message: "Paginación inválida" });
   }
   res.set("Cache-Control", "no-store").json(await listarOrdenesAdmin({
-    estado, tipoEntrega, canal: canal || undefined, metodoPago: metodoPago || undefined, pagina, limite,
+    estado, tipoEntrega, canal: canal || undefined, metodoPago: metodoPago || undefined,
+    esDemostracion: esDemostracion === undefined ? undefined : esDemostracion === "true", pagina, limite,
   }));
 }));
 
