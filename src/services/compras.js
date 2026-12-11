@@ -27,7 +27,7 @@ export function validarEntrada(entrada) {
   const variantes = new Set();
   for (const [indice, linea] of (Array.isArray(entrada.lineas) ? entrada.lineas : []).entries()) {
     if (!linea || typeof linea !== "object" || Array.isArray(linea)
-      || Object.keys(linea).some((campo) => !["varianteId", "cantidad", "cantidadEsperada", "cantidadFallada", "costoUnitario"].includes(campo))) {
+      || Object.keys(linea).some((campo) => !["varianteId", "cantidad", "cantidadEsperada", "cantidadFallada", "cantidadLlegada", "costoUnitario"].includes(campo))) {
       campos.push(`lineas.${indice}`);
       continue;
     }
@@ -41,6 +41,20 @@ export function validarEntrada(entrada) {
       && (!Number.isSafeInteger(linea.cantidadFallada) || linea.cantidadFallada < 0
         || (entrada.fechaRecepcion === undefined && linea.cantidadFallada !== 0))) {
       campos.push(`lineas.${indice}.cantidadFallada`);
+    }
+    if (linea.cantidadLlegada !== undefined) {
+      if (!Number.isSafeInteger(linea.cantidadLlegada) || linea.cantidadLlegada < 0
+        || (entrada.fechaRecepcion === undefined && linea.cantidadLlegada !== 0)) {
+        campos.push(`lineas.${indice}.cantidadLlegada`);
+      } else if (Number.isSafeInteger(linea.cantidadFallada ?? 0)
+        && linea.cantidadFallada > linea.cantidadLlegada) {
+        campos.push(`lineas.${indice}.cantidadFallada`);
+      } else if (entrada.fechaRecepcion !== undefined && Number.isSafeInteger(linea.cantidadEsperada ?? linea.cantidad)
+        && Number.isSafeInteger(linea.cantidad) && Number.isSafeInteger(linea.cantidadFallada ?? 0)
+        && linea.cantidad !== Math.min(linea.cantidadEsperada ?? linea.cantidad,
+          linea.cantidadLlegada - (linea.cantidadFallada ?? 0))) {
+        campos.push(`lineas.${indice}.cantidad`);
+      }
     }
     if (linea.cantidad === undefined && linea.cantidadEsperada === undefined) campos.push(`lineas.${indice}.cantidadEsperada`);
     if (linea.cantidadEsperada !== undefined
@@ -72,6 +86,20 @@ export function validarEntrada(entrada) {
   if (campos.length) throw new ErrorCompra(400, "ENTRADA_INVALIDA", "Revisá los campos indicados", [...new Set(campos)]);
 }
 
+function datosLinea(linea) {
+  const cantidadFallada = linea.cantidadFallada ?? 0;
+  const cantidadLlegada = linea.cantidadLlegada ?? (linea.cantidad ?? 0) + cantidadFallada;
+  const cantidadEsperada = linea.cantidadEsperada ?? linea.cantidad;
+  return {
+    varianteId: linea.varianteId,
+    cantidadEsperada,
+    cantidadFallada,
+    cantidadLlegada,
+    cantidad: Math.min(cantidadEsperada, cantidadLlegada - cantidadFallada),
+    costoUnitario: linea.costoUnitario,
+  };
+}
+
 function importesIngreso(ingreso) {
   const mercaderia = ingreso.lineas.filter((linea) => linea.activo).reduce(
     (suma, linea) => suma + centavos(linea.costoUnitario.toString()) * BigInt(linea.cantidad), 0n,
@@ -96,6 +124,7 @@ function huellaResumenIngreso(ingreso) {
     lineas: ingreso.lineas.filter((linea) => linea.activo).map((linea) => ({
       varianteId: linea.varianteId, cantidad: linea.cantidad,
       cantidadEsperada: linea.cantidadEsperada, cantidadFallada: linea.cantidadFallada,
+      cantidadLlegada: linea.cantidadLlegada,
       costoUnitario: linea.costoUnitario.toFixed(2),
     })).sort((a, b) => a.varianteId - b.varianteId),
     gastos: ingreso.gastosAdicionales.filter((gasto) => gasto.activo).map((gasto) => ({
@@ -143,12 +172,7 @@ export async function crearBorradorIngreso(entrada) {
         fechaRecepcion: entrada.fechaRecepcion ? new Date(`${entrada.fechaRecepcion}T00:00:00.000Z`) : null,
         observaciones: entrada.observaciones?.trim() || null,
         comprobanteReferencia: entrada.comprobanteReferencia?.trim() || null,
-        lineas: { create: entrada.lineas.map((linea) => ({
-          varianteId: linea.varianteId, cantidad: linea.cantidad ?? 0,
-          cantidadEsperada: linea.cantidadEsperada ?? linea.cantidad,
-          cantidadFallada: linea.cantidadFallada ?? 0,
-          costoUnitario: linea.costoUnitario,
-        })) },
+        lineas: { create: entrada.lineas.map(datosLinea) },
         gastosAdicionales: { create: (entrada.gastosAdicionales ?? []).map((gasto) => ({
           concepto: gasto.concepto.trim(), importe: gasto.importe,
         })) },
@@ -194,14 +218,10 @@ export async function editarBorradorIngreso(id, entrada) {
       if (previa) {
         await tx.lineaIngreso.update({
           where: { id: previa.id },
-          data: { cantidad: linea.cantidad ?? 0, cantidadEsperada: linea.cantidadEsperada ?? linea.cantidad,
-            cantidadFallada: linea.cantidadFallada ?? 0,
-            costoUnitario: linea.costoUnitario, activo: true },
+          data: { ...datosLinea(linea), activo: true },
         });
       } else {
-        await tx.lineaIngreso.create({ data: { ingresoId: id, ...linea, cantidad: linea.cantidad ?? 0,
-          cantidadFallada: linea.cantidadFallada ?? 0,
-          cantidadEsperada: linea.cantidadEsperada ?? linea.cantidad } });
+        await tx.lineaIngreso.create({ data: { ingresoId: id, ...datosLinea(linea) } });
       }
     }
     await tx.gastoAdicionalCompra.updateMany({ where: { ingresoId: id, activo: true }, data: { activo: false } });
@@ -248,7 +268,7 @@ export async function resumenIngreso(id) {
   const campos = [];
   if (!ingreso.proveedor.activo) campos.push("proveedorId");
   if (!ingreso.fechaRecepcion) campos.push("fechaRecepcion");
-  if (!ingreso.lineas.some((linea) => linea.activo && linea.cantidad + linea.cantidadFallada > 0)) campos.push("lineas");
+  if (!ingreso.lineas.some((linea) => linea.activo && linea.cantidadLlegada > 0)) campos.push("lineas");
   if (campos.length) throw new ErrorCompra(409, "INGRESO_BLOQUEADO", "Corregí el ingreso antes de confirmar", campos);
   return ingreso;
 }
@@ -280,7 +300,7 @@ export async function confirmarIngreso(id, { claveOperacion, resumenAceptado }, 
       const [proveedor] = await tx.$queryRaw`SELECT "activo" FROM "Proveedor" WHERE "id" = ${ingreso.proveedorId} FOR SHARE`;
       if (!proveedor?.activo) throw new ErrorCompra(409, "PROVEEDOR_INACTIVO", "El proveedor está inactivo");
       const lineas = ingreso.lineas.filter((linea) => linea.activo);
-      if (!lineas.some((linea) => linea.cantidad + linea.cantidadFallada > 0)) {
+      if (!lineas.some((linea) => linea.cantidadLlegada > 0)) {
         throw new ErrorCompra(409, "INGRESO_SIN_UNIDADES", "El ingreso no tiene unidades llegadas");
       }
       const recibidas = lineas.filter((linea) => linea.cantidad > 0);

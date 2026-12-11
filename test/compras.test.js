@@ -226,6 +226,28 @@ test("las falladas se registran para devolver sin costo ni stock de mercadería 
   });
 });
 
+test("el excedente queda visible sin sumar stock ni costo y el reintento no duplica movimientos", async () => {
+  await conEscenario(async (escenario) => {
+    const proveedor = await escenario.proveedor();
+    const ingreso = await crearBorradorIngreso({ proveedorId: proveedor.id,
+      fechaCompra: "2026-12-01", fechaEsperada: "2026-12-08", fechaRecepcion: "2026-12-09",
+      lineas: [{ varianteId: escenario.variante.id, cantidadEsperada: 5,
+        cantidadLlegada: 8, cantidadFallada: 1, cantidad: 5, costoUnitario: "100.00" }] });
+    assert.equal(ingreso.lineas[0].cantidadLlegada, 8);
+    assert.equal(ingreso.lineas[0].cantidad, 5);
+    assert.equal(ingreso.importeMercaderia, "500.00");
+    const resumen = await resumenIngreso(ingreso.id);
+    const solicitud = { claveOperacion: randomUUID(), resumenAceptado: resumen.huellaResumen };
+    const primera = await confirmarIngreso(ingreso.id, solicitud, escenario.actorId);
+    const segunda = await confirmarIngreso(ingreso.id, solicitud, escenario.actorId);
+    assert.equal(primera.reiterada, false);
+    assert.equal(segunda.reiterada, true);
+    assert.equal((await escenario.prisma.talleProducto.findUnique({ where: { id: escenario.variante.id } })).stock, 5);
+    assert.equal(await escenario.prisma.partidaInventario.count({ where: { ingresoId: ingreso.id } }), 1);
+    assert.equal(await escenario.prisma.movimientoInventario.count({ where: { ingresoId: ingreso.id } }), 1);
+  });
+});
+
 test("una entrega completamente fallada se confirma sin inventar stock ni costo de mercadería", async () => {
   await conEscenario(async (escenario) => {
     const proveedor = await escenario.proveedor();
